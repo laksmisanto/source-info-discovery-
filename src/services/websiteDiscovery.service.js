@@ -1,11 +1,11 @@
-const axios = require('axios');
 const cheerio = require('cheerio');
+const { safeHttpGet } = require("../utils/safeHttpRequest");
 
 const discoverWebsite = async(websiteUrl)=>{
-  const response = await axios.get(websiteUrl,{
+  const response = await safeHttpGet(websiteUrl,{
     timeout: 15000, // 15 seconds timeout
     maxRedirects: 5, // Limit the number of redirects
-    maxCountLength: 2*1024*1024, // Limit the response size to 2MB
+    maxContentLength: 8 * 1024 * 1024, // Limit the response size to 8MB
     headers:{
       'User-Agent': 'SIDE-DiscoveryBot/1.0',
       Accept:'text/html'

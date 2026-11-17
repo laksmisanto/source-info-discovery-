@@ -64,7 +64,7 @@ const sourceSchema = new mongoose.Schema(
         type: [
           {
             url: String,
-            type: String,
+            type: { type: String },
             title: String,
             description: String,
             siteUrl: String,
@@ -82,12 +82,42 @@ const sourceSchema = new mongoose.Schema(
         type: [
           {
             url: String,
-            type: String,
+            type: { type: String },
             discoveredFrom: String,
             discoveredAt: Date,
           },
         ],
         default: [],
+      },
+      articles: {
+        status: { type: String, default: null },
+        discoveredAt: { type: Date, default: null },
+        latest: {
+          type: [
+            {
+              url: String,
+              canonicalUrl: String,
+              title: String,
+              publishedAt: Date,
+              dateSource: String,
+              discoveredFrom: String,
+            },
+          ],
+          default: [],
+        },
+        patterns: {
+          type: [
+            {
+              pattern: String,
+              regex: String,
+              sampleCount: Number,
+              confidence: String,
+              examples: [String],
+              discoveredAt: Date,
+            },
+          ],
+          default: [],
+        },
       },
       assets: {
         favicon: {

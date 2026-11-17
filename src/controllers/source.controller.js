@@ -2,6 +2,30 @@
 const sourceService = require("../services/source.service");
 const asyncHandler = require("../utils/asyncHandler");
 
+const sendDiscoveryResponse = (res, result, successMessage) => {
+  const { source, discovery } = result;
+
+  if (discovery.status === "failed") {
+    return res.status(502).json({
+      success: false,
+      message: "Discovery failed because the upstream source could not be processed",
+      data: source,
+      discovery,
+    });
+  }
+
+  const isPartial = discovery.status === "partial";
+
+  return res.status(200).json({
+    success: true,
+    message: isPartial
+      ? "Discovery completed with partial results"
+      : successMessage,
+    data: source,
+    discovery,
+  });
+};
+
 // Create source
 const createSource = asyncHandler(async (req, res) => {
   const source = await sourceService.createSource(req.body);
@@ -91,11 +115,11 @@ const discoverSourceWebsite = asyncHandler(async(req, res) =>{
       message: "Source not found",
     });
   }
-  res.status(200).json({
-    success: true,
-    message: "Website discovery completed successfully",
-    data: source,
-  });
+  sendDiscoveryResponse(
+    res,
+    source,
+    "Website discovery completed successfully"
+  );
 });
 
 // Discover source feeds
@@ -111,11 +135,11 @@ const discoverSourceFeeds = asyncHandler(async (req, res) => {
     });
   }
 
-  res.status(200).json({
-    success: true,
-    message: "Feed discovery completed successfully",
-    data: source,
-  });
+  sendDiscoveryResponse(
+    res,
+    source,
+    "Feed discovery completed successfully"
+  );
 });
 
  // discover source sitemaps controller
@@ -130,11 +154,11 @@ const discoverSourceFeeds = asyncHandler(async (req, res) => {
     });
   }
 
-  res.status(200).json({
-    success: true,
-    message: "Sitemap discovery completed successfully.",
-    data: source,
-  })
+  sendDiscoveryResponse(
+    res,
+    source,
+    "Sitemap discovery completed successfully."
+  );
 
 }) // discover source sitemaps controller
 
@@ -151,11 +175,26 @@ const discoverSourceAssets = asyncHandler(async (req, res) => {
     });
   }
 
-  res.status(200).json({
-    success: true,
-    message: "Asset discovery completed successfully",
-    data: source,
-  });
+  sendDiscoveryResponse(
+    res,
+    source,
+    "Asset discovery completed successfully"
+  );
+});
+
+const discoverSourceArticles = asyncHandler(async (req, res) => {
+  const source = await sourceService.discoverSourceArticles(req.params.id);
+  if (!source) {
+    return res.status(404).json({
+      success: false,
+      message: "Source not found",
+    });
+  }
+  sendDiscoveryResponse(
+    res,
+    source,
+    "Article URL discovery completed successfully"
+  );
 });
 
 
@@ -169,4 +208,5 @@ module.exports = {
   discoverSourceFeeds,
   discoverSourceSitemaps,
   discoverSourceAssets,
+  discoverSourceArticles,
 };

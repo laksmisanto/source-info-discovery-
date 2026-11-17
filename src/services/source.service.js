@@ -3,6 +3,105 @@ const websiteDiscoveryService = require('./websiteDiscovery.service');
 const sitemapDiscoveryService = require('./sitemapDiscovery.service')
 const feedDiscoveryService = require("./feedDiscovery.service");
 const assetDiscoveryService = require("./assetDiscovery.service");
+const articleDiscoveryService = require("./articleDiscovery.service");
+
+const networkFailureCodes = {
+  ECONNABORTED: "REQUEST_TIMEOUT",
+  ETIMEDOUT: "REQUEST_TIMEOUT",
+  ENOTFOUND: "DNS_FAILURE",
+  EAI_AGAIN: "DNS_FAILURE",
+  ECONNREFUSED: "UPSTREAM_CONNECTION_FAILED",
+  ECONNRESET: "UPSTREAM_CONNECTION_FAILED",
+  EHOSTUNREACH: "UPSTREAM_CONNECTION_FAILED",
+  ENETUNREACH: "UPSTREAM_CONNECTION_FAILED",
+  EPIPE: "UPSTREAM_CONNECTION_FAILED",
+  ERR_TLS_CERT_ALTNAME_INVALID: "TLS_VALIDATION_FAILED",
+  CERT_HAS_EXPIRED: "TLS_VALIDATION_FAILED",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "TLS_VALIDATION_FAILED",
+};
+
+const getUpstreamFailureCode = (error) => {
+  if (error.code === "DISCOVERY_INVALID_FEED") {
+    return "INVALID_FEED";
+  }
+
+  if (error.code === "DISCOVERY_INVALID_SITEMAP") {
+    return "INVALID_SITEMAP";
+  }
+
+  if (error.code === "ERR_SSRF_BLOCKED") {
+    return "DESTINATION_BLOCKED";
+  }
+
+  if (error.code === "ERR_OUTBOUND_DNS") {
+    return "DNS_FAILURE";
+  }
+
+  if (error.code === "RESPONSE_SIZE_LIMIT_EXCEEDED") {
+    return "RESPONSE_SIZE_LIMIT_EXCEEDED";
+  }
+
+  if (Object.hasOwn(networkFailureCodes, error.code)) {
+    return networkFailureCodes[error.code];
+  }
+
+  if (error.code === "ERR_FR_TOO_MANY_REDIRECTS") {
+    return "REDIRECT_LIMIT";
+  }
+
+  if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
+    return "REQUEST_TIMEOUT";
+  }
+
+  if (error.isAxiosError && error.response) {
+    return "UPSTREAM_HTTP_ERROR";
+  }
+
+  if (error.isAxiosError && error.code === "ERR_BAD_RESPONSE") {
+    return "INVALID_UPSTREAM_RESPONSE";
+  }
+
+  if (error.isAxiosError && error.code === "ERR_NETWORK") {
+    return "UPSTREAM_REQUEST_FAILED";
+  }
+
+  if (error.message === "Website did not return HTML") {
+    return "INVALID_UPSTREAM_CONTENT";
+  }
+
+  return null;
+};
+
+const createDiscoveryReport = ({
+  status,
+  discoveredCount,
+  errors = [],
+  results,
+}) => ({
+  status,
+  discoveredCount,
+  failedCount: errors.length,
+  errors,
+  results,
+});
+
+const createFailedDiscovery = (source, stage, error) => {
+  const code = getUpstreamFailureCode(error);
+
+  if (!code) {
+    throw error;
+  }
+
+  return {
+    source,
+    discovery: createDiscoveryReport({
+      status: "failed",
+      discoveredCount: 0,
+      errors: [{ stage, code }],
+      results: null,
+    }),
+  };
+};
 
 // Create a new Source
 const createSource = async(sourceData)=>{
@@ -25,7 +124,7 @@ const updateSource = async(sourceId, sourceData)=>{
     sourceData,
     {
       new:true,
-      validation: true
+      runValidators: true
     }
   );
 };
@@ -41,10 +140,24 @@ const discoverSourceWebsite = async (sourceId)=>{
   if(!source){
     return null;
   }
-  const websiteDiscovery = await websiteDiscoveryService.discoverWebsite(source.site);
+  let websiteDiscovery;
+
+  try {
+    websiteDiscovery = await websiteDiscoveryService.discoverWebsite(source.site);
+  } catch (error) {
+    return createFailedDiscovery(source, "website", error);
+  }
+
   source.discovery.website = websiteDiscovery;
   await source.save();
-  return source;
+  return {
+    source,
+    discovery: createDiscoveryReport({
+      status: "success",
+      discoveredCount: 1,
+      results: websiteDiscovery,
+    }),
+  };
 }
 
 // Discover source feed
@@ -56,14 +169,35 @@ const discoverSourceFeeds = async (sourceId) => {
     return null;
   }
 
-  const discoveredFeeds =
-    await feedDiscoveryService.discoverFeeds(source.site);
+  let feedResult;
 
-  source.feeds = discoveredFeeds;
+  try {
+    feedResult = await feedDiscoveryService.discoverFeeds(source.site);
+  } catch (error) {
+    return createFailedDiscovery(source, "feeds", error);
+  }
 
-  await source.save();
+  const status =
+    feedResult.errors.length === 0
+      ? "success"
+      : feedResult.feeds.length > 0
+        ? "partial"
+        : "failed";
 
-  return source;
+  if (status === "success") {
+    source.set("discovery.feeds", feedResult.feeds);
+    await source.save();
+  }
+
+  return {
+    source,
+    discovery: createDiscoveryReport({
+      status,
+      discoveredCount: feedResult.feeds.length,
+      errors: feedResult.errors,
+      results: feedResult.feeds,
+    }),
+  };
 };
 
 // Discover source sitemap
@@ -74,7 +208,13 @@ const discoverSourceFeeds = async (sourceId) => {
       return null;
     }
     // Discover robots.txt
-    const robots = await sitemapDiscoveryService.discoverRobots(source.site);
+    let robots;
+
+    try {
+      robots = await sitemapDiscoveryService.discoverRobots(source.site);
+    } catch (error) {
+      return createFailedDiscovery(source, "robots", error);
+    }
 
     // Discover sitemap candidate URLs
     const sitemapUrls = sitemapDiscoveryService.discoverSitemapUrls(
@@ -82,30 +222,73 @@ const discoverSourceFeeds = async (sourceId) => {
       source.site
     );
     const discoveredSitemaps = [];
+    const errors = [];
+
+    if (robots.failureCode) {
+      errors.push({
+        stage: "robots",
+        code: robots.failureCode,
+      });
+    }
+
     // Inspect each sitemap candidate
-    for(const sitemapUrl of sitemapUrls){
-      try{
+    for (const sitemapUrl of sitemapUrls) {
+      try {
         const sitemapType = await sitemapDiscoveryService.inspectSitemap(
           sitemapUrl
-        )
+        );
         discoveredSitemaps.push({
           url: sitemapUrl,
           type: sitemapType,
           discoveredFrom: sitemapUrl === new URL("/sitemap.xml", source.site).href ? 'conventional' : 'robots.txt',
           discoveredAt: new Date(),
         });
-      }catch(error){
-        // Skip unavailable or valid sitemap candidates.
+      } catch (error) {
+        const code = sitemapDiscoveryService.getUpstreamFailureCode(error);
+
+        if (!code) {
+          throw error;
+        }
+
+        errors.push({
+          stage: "sitemap",
+          code,
+        });
       }
     }
-    source.set("discovery.robots",{
-      url:robots.url,
-      status: robots.status,
-      discoveredAt: robots.discoveredAt,
-    });
-    source.set("discovery.sitemaps", discoveredSitemaps);
-    await source.save();
-    return source;
+
+    const successfulSteps =
+      (robots.status === "available" ? 1 : 0) + discoveredSitemaps.length;
+    const status =
+      errors.length === 0
+        ? "success"
+        : successfulSteps > 0
+          ? "partial"
+          : "failed";
+    const results = {
+      robots: {
+        url: robots.url,
+        status: robots.status,
+        discoveredAt: robots.discoveredAt,
+      },
+      sitemaps: discoveredSitemaps,
+    };
+
+    if (status === "success") {
+      source.set("discovery.robots", results.robots);
+      source.set("discovery.sitemaps", discoveredSitemaps);
+      await source.save();
+    }
+
+    return {
+      source,
+      discovery: createDiscoveryReport({
+        status,
+        discoveredCount: discoveredSitemaps.length,
+        errors,
+        results,
+      }),
+    };
 
   } // discover Source Sitemaps end
 
@@ -117,15 +300,88 @@ const discoverSourceAssets = async (sourceId) => {
     return null;
   }
 
-  const assets = await assetDiscoveryService.discoverAssets(
-    source.site
-  );
+  let assets;
+
+  try {
+    assets = await assetDiscoveryService.discoverAssets(source.site);
+  } catch (error) {
+    return createFailedDiscovery(source, "assets", error);
+  }
 
   source.set("discovery.assets", assets);
 
   await source.save();
+  return {
+    source,
+    discovery: createDiscoveryReport({
+      status: "success",
+      discoveredCount: 1,
+      results: assets,
+    }),
+  };
+};
 
-  return source;
+const discoverSourceArticles = async (sourceId) => {
+  const source = await Source.findById(sourceId);
+  if (!source) {
+    return null;
+  }
+
+  let articleResult;
+  try {
+    articleResult = await articleDiscoveryService.discoverArticles(source);
+  } catch (error) {
+    return createFailedDiscovery(source, "articles", error);
+  }
+
+  if (
+    !articleResult ||
+    !["success", "partial", "failed"].includes(articleResult.status) ||
+    !Array.isArray(articleResult.latest) ||
+    !Array.isArray(articleResult.patterns) ||
+    !Array.isArray(articleResult.errors) ||
+    !Number.isInteger(articleResult.candidateCount) ||
+    articleResult.candidateCount < 0 ||
+    !(articleResult.discoveredAt instanceof Date) ||
+    Number.isNaN(articleResult.discoveredAt.getTime())
+  ) {
+    throw new TypeError("Article discovery returned an invalid result");
+  }
+
+  const shouldPersist =
+    articleResult.status === "success" ||
+    (articleResult.status === "partial" && articleResult.latest.length > 0);
+
+  const results =
+    articleResult.status === "failed"
+      ? null
+      : {
+          latest: articleResult.latest,
+          patterns: articleResult.patterns,
+          candidateCount: articleResult.candidateCount,
+          discoveredAt: articleResult.discoveredAt,
+          snapshotPersisted: shouldPersist,
+        };
+
+  if (shouldPersist) {
+    source.set("discovery.articles", {
+      status: articleResult.status,
+      discoveredAt: articleResult.discoveredAt,
+      latest: articleResult.latest,
+      patterns: articleResult.patterns,
+    });
+    await source.save();
+  }
+
+  return {
+    source,
+    discovery: createDiscoveryReport({
+      status: articleResult.status,
+      discoveredCount: articleResult.latest.length,
+      errors: articleResult.errors,
+      results,
+    }),
+  };
 };
 
 
@@ -140,4 +396,5 @@ module.exports = {
   discoverSourceFeeds,
   discoverSourceSitemaps,
   discoverSourceAssets,
+  discoverSourceArticles,
 }

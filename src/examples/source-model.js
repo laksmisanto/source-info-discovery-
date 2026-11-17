@@ -1,4 +1,4 @@
-const  Source = require("./models/source.model");
+const Source = require("../models/source.model");
 
 const source = new Source({
   name: 'Example News',

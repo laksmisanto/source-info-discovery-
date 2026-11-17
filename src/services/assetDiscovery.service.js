@@ -1,12 +1,12 @@
 
-const axios = require("axios");
 const cheerio = require("cheerio");
+const { safeHttpGet } = require("../utils/safeHttpRequest");
 
 const discoverAssets = async (websiteUrl) => {
-  const response = await axios.get(websiteUrl, {
+  const response = await safeHttpGet(websiteUrl, {
     timeout: 15000,
     maxRedirects: 5,
-    maxContentLength: 2 * 1024 * 1024,
+    maxContentLength: 8 * 1024 * 1024,
     headers: {
       "User-Agent": "SIDE-DiscoveryBot/1.0",
       Accept: "text/html",
@@ -15,8 +15,7 @@ const discoverAssets = async (websiteUrl) => {
 
   const $ = cheerio.load(response.data);
 
-  const baseUrl =
-    response.request?.res?.responseUrl || websiteUrl;
+  const baseUrl = response.finalUrl;
 
   // Favicon discovery
   const faviconHref =

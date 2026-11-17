@@ -1,14 +1,73 @@
 
-const axios = require("axios");
 const { XMLParser } = require("fast-xml-parser");
+const { safeHttpGet } = require("../utils/safeHttpRequest");
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   removeNSPrefix: false,
 });
 
+const networkFailureCodes = {
+  ECONNABORTED: "REQUEST_TIMEOUT",
+  ETIMEDOUT: "REQUEST_TIMEOUT",
+  ENOTFOUND: "DNS_FAILURE",
+  EAI_AGAIN: "DNS_FAILURE",
+  ECONNREFUSED: "UPSTREAM_CONNECTION_FAILED",
+  ECONNRESET: "UPSTREAM_CONNECTION_FAILED",
+  EHOSTUNREACH: "UPSTREAM_CONNECTION_FAILED",
+  ENETUNREACH: "UPSTREAM_CONNECTION_FAILED",
+  EPIPE: "UPSTREAM_CONNECTION_FAILED",
+  ERR_TLS_CERT_ALTNAME_INVALID: "TLS_VALIDATION_FAILED",
+  CERT_HAS_EXPIRED: "TLS_VALIDATION_FAILED",
+  UNABLE_TO_VERIFY_LEAF_SIGNATURE: "TLS_VALIDATION_FAILED",
+};
+
+const getUpstreamFailureCode = (error) => {
+  if (error.code === "DISCOVERY_INVALID_SITEMAP") {
+    return "INVALID_SITEMAP";
+  }
+
+  if (error.code === "ERR_SSRF_BLOCKED") {
+    return "DESTINATION_BLOCKED";
+  }
+
+  if (error.code === "ERR_OUTBOUND_DNS") {
+    return "DNS_FAILURE";
+  }
+
+  if (error.code === "RESPONSE_SIZE_LIMIT_EXCEEDED") {
+    return "RESPONSE_SIZE_LIMIT_EXCEEDED";
+  }
+
+  if (Object.hasOwn(networkFailureCodes, error.code)) {
+    return networkFailureCodes[error.code];
+  }
+
+  if (error.code === "ERR_FR_TOO_MANY_REDIRECTS") {
+    return "REDIRECT_LIMIT";
+  }
+
+  if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
+    return "REQUEST_TIMEOUT";
+  }
+
+  if (error.isAxiosError && error.response) {
+    return "UPSTREAM_HTTP_ERROR";
+  }
+
+  if (error.isAxiosError && error.code === "ERR_BAD_RESPONSE") {
+    return "INVALID_UPSTREAM_RESPONSE";
+  }
+
+  if (error.isAxiosError && error.code === "ERR_NETWORK") {
+    return "UPSTREAM_REQUEST_FAILED";
+  }
+
+  return null;
+};
+
 const fetchText = async (url) => {
-  const response = await axios.get(url, {
+  const response = await safeHttpGet(url, {
     timeout: 15000,
     maxRedirects: 5,
     maxContentLength: 2 * 1024 * 1024,
@@ -38,11 +97,18 @@ const discoverRobots = async (websiteUrl) => {
       discoveredAt: new Date(),
     };
   } catch (error) {
+    const failureCode = getUpstreamFailureCode(error);
+
+    if (!failureCode) {
+      throw error;
+    }
+
     return {
       url: robotsUrl,
       status: "unavailable",
       content: null,
       discoveredAt: new Date(),
+      failureCode,
     };
   }
 };
@@ -75,45 +141,84 @@ const discoverSitemapUrls = (robotsContent, websiteUrl) => {
   return [...sitemapUrls];
 };
 
-// 3. Inspect sitemap XML
-const inspectSitemap = async (sitemapUrl) => {
-  const xml = await fetchText(sitemapUrl);
+const asArray = (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
 
+const parseSitemap = (xml) => {
   const parsed = xmlParser.parse(xml);
 
-  if (parsed.sitemapindex) {
-    return "sitemap_index";
+  if (Object.hasOwn(parsed, "sitemapindex")) {
+    return {
+      type: "sitemap_index",
+      children: asArray(parsed.sitemapindex.sitemap)
+        .map((sitemap) =>
+          sitemap && typeof sitemap === "object" ? sitemap.loc : null
+        )
+        .filter((url) => typeof url === "string"),
+      entries: [],
+    };
   }
 
   const urlset = parsed.urlset;
 
-  // if (urlset) {
-  //   const hasNewsNamespace =
-  //     Object.keys(urlset).some((key) =>
-  //       key.startsWith("news:")
-  //     );
+  if (Object.hasOwn(parsed, "urlset")) {
+    const hasNewsNamespace = /<news:news(?:\s|>)/i.test(xml);
+    const entries = asArray(urlset.url).map((entry) => {
+      if (!entry || typeof entry !== "object") {
+        return {
+          url: null,
+          lastModified: null,
+          publicationDate: null,
+          title: null,
+        };
+      }
+      const news = entry["news:news"] || entry["news"];
 
-  //   if (hasNewsNamespace) {
-  //     return "news_sitemap";
-  //   }
+      return {
+        url: typeof entry.loc === "string" ? entry.loc : null,
+        lastModified: typeof entry.lastmod === "string" ? entry.lastmod : null,
+        publicationDate:
+          typeof news?.["news:publication_date"] === "string"
+            ? news["news:publication_date"]
+            : typeof news?.publication_date === "string"
+              ? news.publication_date
+              : null,
+        title:
+          typeof news?.["news:title"] === "string"
+            ? news["news:title"]
+            : typeof news?.title === "string"
+              ? news.title
+              : null,
+      };
+    });
 
-  //   return "urlset";
-  // }
-
-  /*=== update code if you face any conflict you can try upper code ===*/
-  if (urlset) {
-  const hasNewsNamespace =
-    /<news:news(?:\s|>)/i.test(xml);
-  if (hasNewsNamespace) {
-    return "news_sitemap";
+    return {
+      type: hasNewsNamespace ? "news_sitemap" : "urlset",
+      children: [],
+      entries,
+    };
   }
-  return "urlset";
-}
-  throw new Error("Invalid sitemap XML structure");
+
+  const error = new Error("Invalid sitemap XML structure");
+  error.code = "DISCOVERY_INVALID_SITEMAP";
+  throw error;
+};
+
+const readSitemap = async (sitemapUrl) => {
+  const xml = await fetchText(sitemapUrl);
+  return parseSitemap(xml);
+};
+
+// 3. Inspect sitemap XML
+const inspectSitemap = async (sitemapUrl) => {
+  const sitemap = await readSitemap(sitemapUrl);
+  return sitemap.type;
 };
 
 module.exports = {
   discoverRobots,
   discoverSitemapUrls,
+  parseSitemap,
+  readSitemap,
   inspectSitemap,
+  getUpstreamFailureCode,
 };

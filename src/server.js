@@ -8,6 +8,7 @@ const app = require("./app");
 const connectDatabase = require("./config/database");
 
 const PORT = process.env.PORT || 5000;
+const HOST = process.env.HOST || "127.0.0.1";
 
 const server = http.createServer(app);
 
@@ -19,7 +20,7 @@ const startServer = async () => {
 
     await new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(PORT, resolve);
+      server.listen(PORT, HOST, resolve);
     });
 
     console.log(`Server is running on port ${PORT}`);

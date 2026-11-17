@@ -1,0 +1,33 @@
+frontend/
+└── src/
+    ├── app/
+    │   ├── sources/
+    │   │   └── page.js
+    │   ├── page.js
+    │   └── globals.css
+    │
+    └── lib/
+        └── api.js
+
+
+GET    /api/sources
+POST   /api/sources
+GET    /api/sources/:id
+PATCH  /api/sources/:id
+DELETE /api/sources/:id
+
+Source Name: BBC News
+
+Website: https://www.bbc.com/news
+
+Domain: www.bbc.com
+
+Slug: bbc-news
+
+Type: News
+
+Status: Active
+
+
+
+https://www.aljazeera.com/

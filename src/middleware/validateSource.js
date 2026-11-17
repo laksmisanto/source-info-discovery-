@@ -1,26 +1,49 @@
-const validateSource = (req, res, next)=>{
-  const {name, slug, site} = req.body;
-  const error = [];
+const requiredFields = {
+  name: "Name",
+  slug: "Slug",
+  site: "Site",
+  domain: "Domain",
+};
 
-  if(!name || typeof name !== 'string' || !name.trim()){
-    error.push("Name is required and must be a non-empty string");
+const optionalFields = ["language", "country", "type", "status"];
+
+const validateSource = (req, res, next) => {
+  const body = req.body;
+  const errors = [];
+
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    errors.push("Request body must be an object");
+  } else {
+    for (const [field, label] of Object.entries(requiredFields)) {
+      const value = body[field];
+
+      if (typeof value !== "string" || !value.trim()) {
+        errors.push(`${label} is required and must be a non-empty string`);
+      }
+    }
+
+    for (const field of optionalFields) {
+      const value = body[field];
+
+      if (
+        value !== undefined &&
+        value !== null &&
+        (typeof value !== "string" || !value.trim())
+      ) {
+        errors.push(`${field} must be a non-empty string or null`);
+      }
+    }
   }
-  if(!slug || typeof slug !== 'string' || !slug.trim()){
-    error.push("Slug is required and must be a non-empty string");
-  }
-  if(!site || typeof site !== 'string' || !site.trim()){
-    error.push("Site is required and must be a non-empty string");
-  }
-  if(error.length > 0){
+
+  if (errors.length > 0) {
     return res.status(400).json({
       success: false,
       message: "validation failed",
-      error,
+      error: errors,
     });
   }
 
   next();
-
-}
+};
 
 module.exports = validateSource;
