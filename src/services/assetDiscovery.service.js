@@ -1,6 +1,7 @@
 
 const cheerio = require("cheerio");
 const { safeHttpGet } = require("../utils/safeHttpRequest");
+const { isHtmlMediaType } = require("../utils/normalize");
 
 const discoverAssets = async (websiteUrl) => {
   const response = await safeHttpGet(websiteUrl, {
@@ -13,9 +14,29 @@ const discoverAssets = async (websiteUrl) => {
     },
   });
 
+  const contentType = response.headers?.["content-type"];
+  if (contentType && !isHtmlMediaType(contentType)) {
+    const error = new Error("Asset discovery did not return HTML");
+    error.code = "DISCOVERY_INVALID_ASSET_PAGE";
+    throw error;
+  }
+
   const $ = cheerio.load(response.data);
 
   const baseUrl = response.finalUrl;
+  const resolveAssetUrl = (value) => {
+    if (typeof value !== "string" || !value.trim()) return null;
+    try {
+      const url = new URL(value, baseUrl);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+        return null;
+      }
+      url.hash = "";
+      return url.href;
+    } catch {
+      return null;
+    }
+  };
 
   // Favicon discovery
   const faviconHref =
@@ -23,7 +44,7 @@ const discoverAssets = async (websiteUrl) => {
     $('link[rel~="shortcut"]').first().attr("href") ||
     "/favicon.ico";
 
-  const faviconUrl = new URL(faviconHref, baseUrl).href;
+  const faviconUrl = resolveAssetUrl(faviconHref);
 
   // Logo discovery
   let logoUrl =
@@ -57,7 +78,7 @@ const discoverAssets = async (websiteUrl) => {
             : data.logo.url;
 
           if (logo) {
-            logoUrl = logo;
+            logoUrl = resolveAssetUrl(logo);
             logoDiscoveredFrom = "structured_data";
           }
         }
@@ -77,7 +98,7 @@ const discoverAssets = async (websiteUrl) => {
     },
 
     logo: {
-      url: logoUrl ? new URL(logoUrl, baseUrl).href : null,
+      url: resolveAssetUrl(logoUrl),
       discoveredFrom: logoDiscoveredFrom,
       discoveredAt: new Date(),
     },

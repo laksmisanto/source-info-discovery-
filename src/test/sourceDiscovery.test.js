@@ -8,6 +8,7 @@ const feedDiscoveryService = require("../services/feedDiscovery.service");
 const sitemapDiscoveryService = require("../services/sitemapDiscovery.service");
 const websiteDiscoveryService = require("../services/websiteDiscovery.service");
 const assetDiscoveryService = require("../services/assetDiscovery.service");
+const browserDiscoveryService = require("../services/browserDiscovery.service");
 const sourceController = require("../controllers/source.controller");
 const errorHandler = require("../middleware/errorHandler");
 
@@ -18,8 +19,11 @@ const originalDiscoverSitemapUrls = sitemapDiscoveryService.discoverSitemapUrls;
 const originalInspectSitemap = sitemapDiscoveryService.inspectSitemap;
 const originalDiscoverWebsite = websiteDiscoveryService.discoverWebsite;
 const originalDiscoverAssets = assetDiscoveryService.discoverAssets;
+const originalRunBrowserFallback = browserDiscoveryService.runBrowserFallback;
+const originalValidateFeed = feedDiscoveryService.validateFeed;
 const originalControllerDiscoverFeeds = sourceService.discoverSourceFeeds;
 const runningServers = new Set();
+const originalBrowserDiscoveryEnabled = process.env.BROWSER_DISCOVERY_ENABLED;
 
 const initialSnapshot = {
   website: {
@@ -123,7 +127,14 @@ afterEach(() => {
   sitemapDiscoveryService.inspectSitemap = originalInspectSitemap;
   websiteDiscoveryService.discoverWebsite = originalDiscoverWebsite;
   assetDiscoveryService.discoverAssets = originalDiscoverAssets;
+  browserDiscoveryService.runBrowserFallback = originalRunBrowserFallback;
+  feedDiscoveryService.validateFeed = originalValidateFeed;
   sourceService.discoverSourceFeeds = originalControllerDiscoverFeeds;
+  if (originalBrowserDiscoveryEnabled === undefined) {
+    delete process.env.BROWSER_DISCOVERY_ENABLED;
+  } else {
+    process.env.BROWSER_DISCOVERY_ENABLED = originalBrowserDiscoveryEnabled;
+  }
   persistedSnapshot = clone(initialSnapshot);
   saveCount = 0;
 });
@@ -137,6 +148,102 @@ after(async () => {
         )
     )
   );
+});
+
+test("website discovery merges enabled browser fallback only for missing fields", async () => {
+  persistedSnapshot = clone(initialSnapshot);
+  saveCount = 0;
+  installSourceDocument();
+  process.env.BROWSER_DISCOVERY_ENABLED = "true";
+  websiteDiscoveryService.discoverWebsite = async () => ({
+    title: "HTTP title",
+    description: null,
+    canonicalUrl: null,
+    language: null,
+    discoveredAt: new Date("2026-01-01T00:00:00.000Z"),
+  });
+  browserDiscoveryService.runBrowserFallback = async () => ({
+    title: "Browser title",
+    description: "Browser description",
+    canonicalUrl: "https://other.example/story",
+    language: "en",
+  });
+
+  const result = await sourceService.discoverSourceWebsite("source-id");
+
+  assert.equal(saveCount, 1);
+  assert.equal(result.source.discovery.website.title, "HTTP title");
+  assert.equal(result.source.discovery.website.description, "Browser description");
+  assert.equal(result.source.discovery.website.canonicalUrl, "https://other.example/story");
+  assert.equal(result.source.discovery.website.language, "en");
+});
+
+test("network website failure does not invoke browser fallback", async () => {
+  persistedSnapshot = clone(initialSnapshot);
+  saveCount = 0;
+  installSourceDocument();
+  process.env.BROWSER_DISCOVERY_ENABLED = "true";
+  websiteDiscoveryService.discoverWebsite = async () => {
+    const error = new Error("request failed");
+    error.code = "ECONNRESET";
+    throw error;
+  };
+  browserDiscoveryService.runBrowserFallback = async () => {
+    assert.fail("network failures must not start browser fallback");
+  };
+
+  const result = await sourceService.discoverSourceWebsite("source-id");
+  assert.equal(result.discovery.status, "failed");
+  assert.equal(saveCount, 0);
+});
+
+test("feed discovery can enrich zero HTTP feed results from browser fallback", async () => {
+  persistedSnapshot = clone(initialSnapshot);
+  saveCount = 0;
+  installSourceDocument();
+  process.env.BROWSER_DISCOVERY_ENABLED = "true";
+  feedDiscoveryService.discoverFeeds = async () => ({
+    feeds: [],
+    candidateCount: 0,
+    errors: [{ stage: "feed", code: "INVALID_UPSTREAM_RESPONSE" }],
+  });
+  browserDiscoveryService.runBrowserFallback = async () => ({
+    feedLinks: ["https://source.example/feed.xml"],
+  });
+  feedDiscoveryService.validateFeed = async () => ({
+    title: "Browser feed",
+    description: null,
+    siteUrl: "https://source.example",
+  });
+
+  const result = await sourceService.discoverSourceFeeds("source-id");
+
+  assert.equal(saveCount, 0);
+  assert.equal(result.discovery.status, "partial");
+  assert.equal(result.discovery.results.length, 1);
+  assert.equal(result.discovery.results[0].url, "https://source.example/feed.xml");
+});
+
+test("asset discovery merges browser fallback logo without replacing favicon", async () => {
+  persistedSnapshot = clone(initialSnapshot);
+  saveCount = 0;
+  installSourceDocument();
+  process.env.BROWSER_DISCOVERY_ENABLED = "true";
+  assetDiscoveryService.discoverAssets = async () => ({
+    favicon: { url: "https://source.example/favicon.ico", discoveredFrom: "html" },
+    logo: { url: null, discoveredFrom: null },
+  });
+  browserDiscoveryService.runBrowserFallback = async () => ({
+    faviconUrl: "https://source.example/browser-favicon.ico",
+    logoUrl: "https://source.example/logo.png",
+  });
+
+  const result = await sourceService.discoverSourceAssets("source-id");
+
+  assert.equal(saveCount, 1);
+  assert.equal(result.source.discovery.assets.favicon.url, "https://source.example/favicon.ico");
+  assert.equal(result.source.discovery.assets.logo.url, "https://source.example/logo.png");
+  assert.equal(result.source.discovery.assets.logo.discoveredFrom, "browser");
 });
 
 test("complete feed discovery with results replaces the persisted snapshot", async () => {

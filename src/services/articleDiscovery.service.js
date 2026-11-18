@@ -5,9 +5,7 @@ const sitemapDiscoveryService = require("./sitemapDiscovery.service");
 
 const HOMEPAGE_LIMIT = 8 * 1024 * 1024;
 const ARTICLE_PAGE_LIMIT = 256 * 1024;
-const MAX_SITEMAP_REQUESTS = 20;
 const MAX_FEED_REQUESTS = 10;
-const MAX_CANDIDATES = 100;
 const MAX_ARTICLE_PAGE_REQUESTS = 20;
 const MAX_LATEST_ARTICLES = 5;
 
@@ -61,7 +59,6 @@ const parseDate = (value) => {
 
 const addCandidate = (candidates, candidate, domain) => {
   if (
-    candidates.length >= MAX_CANDIDATES ||
     !candidate ||
     !isSourceUrl(candidate.url, domain)
   ) {
@@ -228,24 +225,23 @@ const discoverSitemapCandidates = async (source, domain, errors) => {
 
   const queue = sitemapDiscoveryService.discoverSitemapUrls(
     robots.content,
-    source.site
+    source.site,
+    robots.url
   );
   const seen = new Set();
   const candidates = [];
-  let requests = 0;
   let successfulRequests = 0;
 
-  while (queue.length && requests < MAX_SITEMAP_REQUESTS) {
+  while (queue.length) {
     const sitemapUrl = queue.shift();
     if (seen.has(sitemapUrl)) continue;
     seen.add(sitemapUrl);
-    requests += 1;
     try {
       const sitemap = await sitemapDiscoveryService.readSitemap(sitemapUrl);
       successfulRequests += 1;
       if (sitemap.type === "sitemap_index") {
         for (const child of sitemap.children) {
-          if (!seen.has(child) && queue.length + requests < MAX_SITEMAP_REQUESTS) {
+          if (!seen.has(child)) {
             queue.push(child);
           }
         }
@@ -253,7 +249,6 @@ const discoverSitemapCandidates = async (source, domain, errors) => {
       }
 
       for (const entry of sitemap.entries) {
-        if (candidates.length >= MAX_CANDIDATES) break;
         addCandidate(
           candidates,
           {
@@ -406,7 +401,6 @@ const discoverArticles = async (source) => {
   const articles = [];
   let pageRequests = 0;
   for (const candidate of candidates) {
-    if (articles.length >= MAX_CANDIDATES) break;
     let page = null;
     if (pageRequests < MAX_ARTICLE_PAGE_REQUESTS) {
       pageRequests += 1;
@@ -469,9 +463,7 @@ module.exports = {
   constants: {
     HOMEPAGE_LIMIT,
     ARTICLE_PAGE_LIMIT,
-    MAX_SITEMAP_REQUESTS,
     MAX_FEED_REQUESTS,
-    MAX_CANDIDATES,
     MAX_ARTICLE_PAGE_REQUESTS,
     MAX_LATEST_ARTICLES,
   },

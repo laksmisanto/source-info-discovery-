@@ -7,6 +7,7 @@ const express = require("express");
 const Source = require("../models/source.model");
 const sourceService = require("../services/source.service");
 const articleDiscoveryService = require("../services/articleDiscovery.service");
+const browserDiscoveryService = require("../services/browserDiscovery.service");
 const sourceController = require("../controllers/source.controller");
 const errorHandler = require("../middleware/errorHandler");
 
@@ -15,6 +16,8 @@ const originalAxiosGet = axios.get;
 const originalFindById = Source.findById;
 const originalDiscoverArticles = articleDiscoveryService.discoverArticles;
 const originalDiscoverSourceArticles = sourceService.discoverSourceArticles;
+const originalRunBrowserFallback = browserDiscoveryService.runBrowserFallback;
+const originalBrowserDiscoveryEnabled = process.env.BROWSER_DISCOVERY_ENABLED;
 let requestConfigs = [];
 let responses = new Map();
 let runningServers = new Set();
@@ -175,6 +178,12 @@ afterEach(() => {
   Source.findById = originalFindById;
   articleDiscoveryService.discoverArticles = originalDiscoverArticles;
   sourceService.discoverSourceArticles = originalDiscoverSourceArticles;
+  browserDiscoveryService.runBrowserFallback = originalRunBrowserFallback;
+  if (originalBrowserDiscoveryEnabled === undefined) {
+    delete process.env.BROWSER_DISCOVERY_ENABLED;
+  } else {
+    process.env.BROWSER_DISCOVERY_ENABLED = originalBrowserDiscoveryEnabled;
+  }
   requestConfigs = [];
   responses = new Map();
 });
@@ -262,7 +271,7 @@ test("caps article page validation at 20 requests and never infers a pattern fro
     domain: "source.example",
   });
   assert.equal(result.latest.length, 5);
-  assert.equal(result.candidateCount, 100);
+  assert.equal(result.candidateCount, 175);
   assert.equal(
     requestConfigs.filter(({ url }) => url.startsWith("https://source.example/news/")).length,
     20
@@ -284,8 +293,82 @@ test("caps article page validation at 20 requests and never infers a pattern fro
     articleDiscoveryService.constants.MAX_ARTICLE_PAGE_REQUESTS,
     20
   );
-  assert.equal(articleDiscoveryService.constants.MAX_SITEMAP_REQUESTS, 20);
-  assert.equal(articleDiscoveryService.constants.MAX_CANDIDATES, 100);
+});
+
+test("cyclic sitemap indexes do not cause repeated sitemap requests", async () => {
+  installPublicDns();
+  installResponses({
+    [sourceUrl]: "<html><body>No article links</body></html>",
+    "https://source.example/robots.txt":
+      "Sitemap: https://source.example/cycle-a.xml",
+    "https://source.example/cycle-a.xml":
+      `<sitemapindex><sitemap><loc>https://source.example/cycle-b.xml</loc></sitemap></sitemapindex>`,
+    "https://source.example/cycle-b.xml":
+      `<sitemapindex><sitemap><loc>https://source.example/cycle-a.xml</loc></sitemap></sitemapindex>`,
+  });
+
+  await articleDiscoveryService.discoverArticles({
+    site: sourceUrl,
+    domain: "source.example",
+  });
+
+  const sitemapRequests = requestConfigs.filter(({ url }) =>
+    url.includes("cycle-") || url.endsWith("/sitemap.xml")
+  );
+  assert.ok(sitemapRequests.length <= 3);
+  assert.equal(
+    new Set(sitemapRequests.map(({ url }) => url)).size,
+    sitemapRequests.length
+  );
+});
+
+test("deep sitemap indexes are followed beyond the former 20-request limit", async () => {
+  installPublicDns();
+  const map = {
+    [sourceUrl]: "<html><body>No article links</body></html>",
+    "https://source.example/robots.txt":
+      "Sitemap: https://source.example/level-0.xml",
+  };
+
+  for (let index = 0; index < 25; index += 1) {
+    map[`https://source.example/level-${index}.xml`] =
+      `<sitemapindex><sitemap><loc>https://source.example/level-${index + 1}.xml</loc></sitemap></sitemapindex>`;
+  }
+  installResponses(map);
+
+  await articleDiscoveryService.discoverArticles({
+    site: sourceUrl,
+    domain: "source.example",
+  });
+
+  const sitemapRequests = requestConfigs.filter(({ url }) =>
+    url.includes("/level-") || url.endsWith("/sitemap.xml")
+  );
+  assert.ok(sitemapRequests.length > 20);
+  assert.ok(
+    sitemapRequests.some(({ url }) => url.includes("/level-24.xml"))
+  );
+});
+
+test("duplicate sitemap declarations cause only one request", async () => {
+  installPublicDns();
+  installResponses({
+    [sourceUrl]: "<html><body>No article links</body></html>",
+    "https://source.example/robots.txt":
+      "Sitemap: https://source.example/duplicate.xml\nSitemap: https://source.example/duplicate.xml",
+    "https://source.example/duplicate.xml":
+      "<urlset></urlset>",
+  });
+
+  await articleDiscoveryService.discoverArticles({
+    site: sourceUrl,
+    domain: "source.example",
+  });
+
+  const duplicateRequests = requestConfigs.filter(
+    ({ url }) => url === "https://source.example/duplicate.xml"
+  );
+  assert.equal(duplicateRequests.length, 1);
 });
 
 test("rejects cross-domain canonical URLs and reports sanitized partial failures", async () => {
@@ -474,6 +557,33 @@ test("successful empty article discovery replaces the previous snapshot", async 
   );
   assert.deepEqual(response.discovery.results.latest, []);
   assert.equal(response.discovery.results.snapshotPersisted, true);
+});
+
+test("empty HTTP article discovery may persist same-origin browser candidates", async () => {
+  const persistence = installArticlePersistenceSource();
+  const { source } = persistence;
+  process.env.BROWSER_DISCOVERY_ENABLED = "true";
+  articleDiscoveryService.discoverArticles = async () =>
+    articleDiscoveryResult({
+      status: "success",
+      latest: [],
+      patterns: [],
+      candidateCount: 0,
+      errors: [],
+    });
+  browserDiscoveryService.runBrowserFallback = async () => ({
+    articleUrls: [
+      "https://source.example/news/browser-one",
+      "https://source.example/news/browser-two",
+    ],
+  });
+
+  const response = await sourceService.discoverSourceArticles("source-id");
+
+  assert.equal(response.discovery.status, "partial");
+  assert.equal(persistence.saveCount, 1);
+  assert.equal(source.discovery.articles.latest.length, 2);
+  assert.equal(source.discovery.articles.latest[0].discoveredFrom, "browser");
 });
 
 test("partial article discovery with usable samples persists them and keeps the current-run report distinct", async () => {

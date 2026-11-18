@@ -41,8 +41,15 @@ function normalizeUrl(value) {
   }
 }
 
+function isHtmlMediaType(value) {
+  if (typeof value !== "string") return false;
+  const mediaType = value.split(";", 1)[0].trim().toLowerCase();
+  return mediaType === "text/html" || mediaType === "application/xhtml+xml";
+}
+
 module.exports = {
   normalizeString,
   normalizeLanguage,
   normalizeUrl,
+  isHtmlMediaType,
 };

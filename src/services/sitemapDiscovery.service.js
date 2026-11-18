@@ -6,7 +6,6 @@ const xmlParser = new XMLParser({
   ignoreAttributes: false,
   removeNSPrefix: false,
 });
-
 const networkFailureCodes = {
   ECONNABORTED: "REQUEST_TIMEOUT",
   ETIMEDOUT: "REQUEST_TIMEOUT",
@@ -114,18 +113,30 @@ const discoverRobots = async (websiteUrl) => {
 };
 
 // 2. Find sitemap URLs
-const discoverSitemapUrls = (robotsContent, websiteUrl) => {
+const discoverSitemapUrls = (robotsContent, websiteUrl, robotsUrl) => {
   const sitemapUrls = new Set();
+  const declarationBaseUrl = robotsUrl || websiteUrl;
 
   // Sitemap declarations from robots.txt
   if (robotsContent) {
     const lines = robotsContent.split(/\r?\n/);
 
     for (const line of lines) {
-      const match = line.match(/^Sitemap:\s*(.+)$/i);
+      const match = line.match(/^Sitemap:\s*(\S(?:.*\S)?)\s*$/i);
 
       if (match) {
-        sitemapUrls.add(match[1].trim());
+        const declaredUrl = match[1].trim();
+        if (/\s/.test(declaredUrl)) {
+          continue;
+        }
+        try {
+          const url = new URL(declaredUrl, declarationBaseUrl);
+          if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+            sitemapUrls.add(url.href);
+          }
+        } catch {
+          // Ignore malformed Sitemap declarations.
+        }
       }
     }
   }
@@ -143,7 +154,31 @@ const discoverSitemapUrls = (robotsContent, websiteUrl) => {
 
 const asArray = (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
 
-const parseSitemap = (xml) => {
+const normalizeSitemapUrl = (value, baseUrl) => {
+  if (typeof value !== "string") return null;
+  try {
+    let url;
+    if (baseUrl) {
+      url = new URL(value, baseUrl);
+    } else {
+      url = new URL(value);
+    }
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+      return null;
+    }
+    url.hash = "";
+    return url.href;
+  } catch {
+    if (baseUrl === undefined) {
+      const error = new Error("Relative sitemap locations require an explicit base URL");
+      error.code = "DISCOVERY_INVALID_SITEMAP";
+      throw error;
+    }
+    return null;
+  }
+};
+
+const parseSitemap = (xml, baseUrl) => {
   const parsed = xmlParser.parse(xml);
 
   if (Object.hasOwn(parsed, "sitemapindex")) {
@@ -151,7 +186,9 @@ const parseSitemap = (xml) => {
       type: "sitemap_index",
       children: asArray(parsed.sitemapindex.sitemap)
         .map((sitemap) =>
-          sitemap && typeof sitemap === "object" ? sitemap.loc : null
+          sitemap && typeof sitemap === "object"
+            ? normalizeSitemapUrl(sitemap.loc, baseUrl)
+            : null
         )
         .filter((url) => typeof url === "string"),
       entries: [],
@@ -174,7 +211,7 @@ const parseSitemap = (xml) => {
       const news = entry["news:news"] || entry["news"];
 
       return {
-        url: typeof entry.loc === "string" ? entry.loc : null,
+        url: normalizeSitemapUrl(entry.loc, baseUrl),
         lastModified: typeof entry.lastmod === "string" ? entry.lastmod : null,
         publicationDate:
           typeof news?.["news:publication_date"] === "string"
@@ -205,7 +242,7 @@ const parseSitemap = (xml) => {
 
 const readSitemap = async (sitemapUrl) => {
   const xml = await fetchText(sitemapUrl);
-  return parseSitemap(xml);
+  return parseSitemap(xml, sitemapUrl);
 };
 
 // 3. Inspect sitemap XML

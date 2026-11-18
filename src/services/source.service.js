@@ -4,6 +4,23 @@ const sitemapDiscoveryService = require('./sitemapDiscovery.service')
 const feedDiscoveryService = require("./feedDiscovery.service");
 const assetDiscoveryService = require("./assetDiscovery.service");
 const articleDiscoveryService = require("./articleDiscovery.service");
+const browserDiscoveryService = require("./browserDiscovery.service");
+
+const browserFallbackEnabled = () =>
+  browserDiscoveryService.getBrowserFallbackStatus().enabled;
+
+const runApprovedBrowserFallback = async (operation, targetUrl, allowedOrigin) => {
+  if (!browserFallbackEnabled()) return null;
+  try {
+    return await browserDiscoveryService.runBrowserFallback({
+      operation,
+      targetUrl,
+      allowedOrigin,
+    });
+  } catch {
+    return null;
+  }
+};
 
 const networkFailureCodes = {
   ECONNABORTED: "REQUEST_TIMEOUT",
@@ -27,6 +44,10 @@ const getUpstreamFailureCode = (error) => {
 
   if (error.code === "DISCOVERY_INVALID_SITEMAP") {
     return "INVALID_SITEMAP";
+  }
+
+  if (error.code === "DISCOVERY_INVALID_HTML") {
+    return "INVALID_UPSTREAM_CONTENT";
   }
 
   if (error.code === "ERR_SSRF_BLOCKED") {
@@ -66,6 +87,10 @@ const getUpstreamFailureCode = (error) => {
   }
 
   if (error.message === "Website did not return HTML") {
+    return "INVALID_UPSTREAM_CONTENT";
+  }
+
+  if (error.code === "DISCOVERY_INVALID_ASSET_PAGE") {
     return "INVALID_UPSTREAM_CONTENT";
   }
 
@@ -145,7 +170,45 @@ const discoverSourceWebsite = async (sourceId)=>{
   try {
     websiteDiscovery = await websiteDiscoveryService.discoverWebsite(source.site);
   } catch (error) {
-    return createFailedDiscovery(source, "website", error);
+    const eligible = error.code === "DISCOVERY_INVALID_HTML"
+      || error.message === "Website did not return HTML";
+    if (!eligible) {
+      return createFailedDiscovery(source, "website", error);
+    }
+
+    const browserResult = await runApprovedBrowserFallback(
+      "website_metadata",
+      source.site,
+      new URL(source.site).origin
+    );
+    if (!browserResult) {
+      return createFailedDiscovery(source, "website", error);
+    }
+    websiteDiscovery = {
+      title: browserResult.title,
+      description: browserResult.description,
+      canonicalUrl: browserResult.canonicalUrl,
+      language: browserResult.language,
+      discoveredAt: new Date(),
+    };
+  }
+
+  if (!websiteDiscovery.title || !websiteDiscovery.description ||
+      !websiteDiscovery.canonicalUrl || !websiteDiscovery.language) {
+    const browserResult = await runApprovedBrowserFallback(
+      "website_metadata",
+      source.site,
+      new URL(source.site).origin
+    );
+    if (browserResult) {
+      websiteDiscovery = {
+        title: websiteDiscovery.title || browserResult.title,
+        description: websiteDiscovery.description || browserResult.description,
+        canonicalUrl: websiteDiscovery.canonicalUrl || browserResult.canonicalUrl,
+        language: websiteDiscovery.language || browserResult.language,
+        discoveredAt: websiteDiscovery.discoveredAt || new Date(),
+      };
+    }
   }
 
   source.discovery.website = websiteDiscovery;
@@ -175,6 +238,38 @@ const discoverSourceFeeds = async (sourceId) => {
     feedResult = await feedDiscoveryService.discoverFeeds(source.site);
   } catch (error) {
     return createFailedDiscovery(source, "feeds", error);
+  }
+
+  if (feedResult.feeds.length === 0 && feedResult.errors.length > 0) {
+    const browserResult = await runApprovedBrowserFallback(
+      "feed_discovery",
+      source.site,
+      new URL(source.site).origin
+    );
+    if (browserResult?.feedLinks?.length) {
+      const browserFeeds = [];
+      for (const feedUrl of browserResult.feedLinks.slice(0, 10)) {
+        try {
+          const metadata = await feedDiscoveryService.validateFeed(feedUrl);
+          browserFeeds.push({
+            url: feedUrl,
+            type: feedUrl.toLowerCase().includes("atom") ? "atom" : "rss",
+            ...metadata,
+            discoveredAt: new Date(),
+          });
+        } catch {
+          // Preserve HTTP discovery errors and skip unusable browser candidates.
+        }
+      }
+      if (browserFeeds.length > 0) {
+        feedResult = {
+          ...feedResult,
+          feeds: browserFeeds,
+          candidateCount: browserFeeds.length,
+          errors: feedResult.errors,
+        };
+      }
+    }
   }
 
   const status =
@@ -219,7 +314,8 @@ const discoverSourceFeeds = async (sourceId) => {
     // Discover sitemap candidate URLs
     const sitemapUrls = sitemapDiscoveryService.discoverSitemapUrls(
       robots.content,
-      source.site
+      source.site,
+      robots.url
     );
     const discoveredSitemaps = [];
     const errors = [];
@@ -305,7 +401,60 @@ const discoverSourceAssets = async (sourceId) => {
   try {
     assets = await assetDiscoveryService.discoverAssets(source.site);
   } catch (error) {
-    return createFailedDiscovery(source, "assets", error);
+    const eligible = error.code === "DISCOVERY_INVALID_ASSET_PAGE";
+    if (!eligible) {
+      return createFailedDiscovery(source, "assets", error);
+    }
+    assets = null;
+  }
+
+  if (!assets) {
+    const browserResult = await runApprovedBrowserFallback(
+      "asset_discovery",
+      source.site,
+      new URL(source.site).origin
+    );
+    assets = browserResult
+      ? {
+          favicon: {
+            url: browserResult.faviconUrl,
+            discoveredFrom: browserResult.faviconUrl ? "browser" : null,
+            discoveredAt: new Date(),
+          },
+          logo: {
+            url: browserResult.logoUrl,
+            discoveredFrom: browserResult.logoUrl ? "browser" : null,
+            discoveredAt: new Date(),
+          },
+        }
+      : null;
+  } else if (!assets.logo?.url) {
+    const browserResult = await runApprovedBrowserFallback(
+      "asset_discovery",
+      source.site,
+      new URL(source.site).origin
+    );
+    if (browserResult?.logoUrl) {
+      assets = {
+        ...assets,
+        logo: {
+          url: browserResult.logoUrl,
+          discoveredFrom: "browser",
+          discoveredAt: new Date(),
+        },
+      };
+    }
+  }
+
+  if (!assets) {
+    return createFailedDiscovery(
+      source,
+      "assets",
+      Object.assign(
+        new Error("Asset discovery did not return HTML"),
+        { code: "DISCOVERY_INVALID_ASSET_PAGE" }
+      )
+    );
   }
 
   source.set("discovery.assets", assets);
@@ -332,6 +481,40 @@ const discoverSourceArticles = async (sourceId) => {
     articleResult = await articleDiscoveryService.discoverArticles(source);
   } catch (error) {
     return createFailedDiscovery(source, "articles", error);
+  }
+
+  if (
+    articleResult.status !== "failed" &&
+    articleResult.latest.length === 0 &&
+    articleResult.candidateCount === 0
+  ) {
+    const browserResult = await runApprovedBrowserFallback(
+      "article_url_discovery",
+      source.site,
+      new URL(source.site).origin
+    );
+    if (browserResult?.articleUrls?.length) {
+      const now = new Date();
+      articleResult = {
+        ...articleResult,
+        status: "partial",
+        latest: browserResult.articleUrls.map((url) => ({
+          url,
+          canonicalUrl: null,
+          title: null,
+          publishedAt: null,
+          dateSource: null,
+          discoveredFrom: "browser",
+        })),
+        patterns: [],
+        candidateCount: browserResult.articleUrls.length,
+        errors: [
+          ...(articleResult.errors || []),
+          { stage: "article_browser_fallback", code: "BROWSER_PARTIAL_RESULTS" },
+        ],
+        discoveredAt: now,
+      };
+    }
   }
 
   if (

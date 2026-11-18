@@ -62,6 +62,66 @@ test("website discovery accepts HTML larger than 2 MiB below its 8 MiB cap", asy
   assert.equal(result.language, "en");
 });
 
+test("website discovery resolves and sanitizes canonical URLs", async () => {
+  stubPublicDns();
+  stubAxiosResponse(
+    `<html lang="EN"><head>
+      <title>Canonical</title>
+      <link rel="canonical" href="../canonical#section">
+    </head></html>`
+  );
+
+  const result = await discoverWebsite("https://source.example/news/");
+
+  assert.equal(result.title, "Canonical");
+  assert.equal(result.language, "en");
+  assert.equal(result.canonicalUrl, "https://source.example/canonical");
+});
+
+test("website discovery allows cross-origin canonicals and rejects credentials and unsupported protocols", async () => {
+  stubPublicDns();
+  stubAxiosResponse(
+    `<html><head>
+      <link rel="canonical" href="https://other.example/story#fragment">
+    </head></html>`
+  );
+  const crossOrigin = await discoverWebsite("https://source.example/");
+  assert.equal(crossOrigin.canonicalUrl, "https://other.example/story");
+
+  stubAxiosResponse(
+    `<html><head>
+      <link rel="canonical" href="ftp://source.example/story">
+      <link rel="canonical" href="https://user:pass@source.example/story">
+    </head></html>`
+  );
+  const unsupported = await discoverWebsite("https://source.example/");
+  assert.equal(unsupported.canonicalUrl, null);
+
+  stubAxiosResponse(
+    `<html><head>
+      <link rel="canonical" href="https://user:pass@source.example/story">
+    </head></html>`
+  );
+  const credentialed = await discoverWebsite("https://source.example/");
+  assert.equal(credentialed.canonicalUrl, null);
+});
+
+test("website discovery rejects unsupported content types", async () => {
+  stubPublicDns();
+  axios.get = async (_url, config) => ({
+    status: 200,
+    headers: { "content-type": "application/json" },
+    data: "{}",
+    config,
+    request: {},
+  });
+
+  await assert.rejects(
+    discoverWebsite("https://source.example/"),
+    /Website did not return HTML/
+  );
+});
+
 test("website response above 8 MiB is reported with the sanitized size-limit code", async () => {
   stubPublicDns();
   const body = `<html><title>Large page</title></html>${"x".repeat(

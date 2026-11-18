@@ -47,3 +47,37 @@ test("asset discovery processes HTML over 2 MiB and uses an 8 MiB request cap", 
   assert.equal(assets.logo.url, "https://source.example/assets/logo.png");
   assert.equal(assets.logo.discoveredFrom, "structured_data");
 });
+
+test("asset discovery rejects unsupported content and credentialed asset URLs", async () => {
+  safeHttpGetStub = async () => ({
+    headers: { "content-type": "application/json" },
+    data: "{}",
+    finalUrl: "https://source.example/",
+  });
+
+  await assert.rejects(
+    discoverAssets("https://source.example/"),
+    (error) => error.code === "DISCOVERY_INVALID_ASSET_PAGE"
+  );
+
+  safeHttpGetStub = async () => ({
+    headers: { "content-type": "text/html" },
+    data: `<html><link rel="icon" href="javascript:alert(1)"><meta property="og:logo" content="https://user:pass@source.example/logo.png"></html>`,
+    finalUrl: "https://source.example/",
+  });
+
+  const assets = await discoverAssets("https://source.example/");
+  assert.equal(assets.favicon.url, null);
+  assert.equal(assets.logo.url, null);
+});
+
+test("asset discovery accepts XHTML media type", async () => {
+  safeHttpGetStub = async () => ({
+    headers: { "content-type": "application/xhtml+xml; charset=utf-8" },
+    data: `<html xmlns="http://www.w3.org/1999/xhtml"><link rel="icon" href="/favicon.ico"></html>`,
+    finalUrl: "https://source.example/",
+  });
+
+  const assets = await discoverAssets("https://source.example/");
+  assert.equal(assets.favicon.url, "https://source.example/favicon.ico");
+});

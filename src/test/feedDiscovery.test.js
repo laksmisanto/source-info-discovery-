@@ -136,6 +136,55 @@ test("individual RSS and Atom candidate requests retain the 2 MiB cap", async ()
   assert.ok(requestConfigs.every(({ config }) => config.maxContentLength === 2 * 1024 * 1024));
 });
 
+test("feed candidate discovery is bounded and rejects unsupported homepage content", async () => {
+  installPublicDns();
+  const homepage = "https://source.example/";
+  const links = Array.from(
+    { length: 20 },
+    (_, index) => `<link rel="alternate" type="application/rss+xml" href="/feed-${index}.xml">`
+  ).join("");
+  installBodyResponses({ [homepage]: `<html><head>${links}</head></html>` });
+
+  const feeds = await discoverFeedUrls(homepage);
+  assert.equal(feeds.length, 10);
+
+  axios.get = async (_url, config) => ({
+    status: 200,
+    headers: { "content-type": "application/json" },
+    data: "{}",
+    config,
+    request: {},
+  });
+
+  await assert.rejects(
+    discoverFeedUrls(homepage),
+    (error) => error.code === "DISCOVERY_INVALID_HTML"
+  );
+});
+
+test("feed candidate discovery accepts XHTML media type", async () => {
+  installPublicDns();
+  const homepage = "https://source.example/";
+  installBodyResponses({
+    [homepage]:
+      `<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head></html>`,
+  });
+  axios.get = async (url, config) => {
+    requestConfigs.push({ url, config });
+    return {
+      status: 200,
+      headers: { "content-type": "application/xhtml+xml; charset=utf-8" },
+      data: requestBodies.get(url),
+      config,
+      request: {},
+    };
+  };
+
+  const feeds = await discoverFeedUrls(homepage);
+  assert.equal(feeds.length, 1);
+  assert.equal(feeds[0].url, "https://source.example/feed.xml");
+});
+
 test("candidate-level partial and complete failures retain existing reporting behavior", async () => {
   installPublicDns();
   const homepage = "https://source.example/";

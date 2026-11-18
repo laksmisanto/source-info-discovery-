@@ -2,8 +2,10 @@
 const cheerio = require("cheerio");
 const Parser = require("rss-parser");
 const { safeHttpGet } = require("../utils/safeHttpRequest");
+const { isHtmlMediaType } = require("../utils/normalize");
 
 const parser = new Parser();
+const MAX_FEED_CANDIDATES = 10;
 
 const networkFailureCodes = {
   ECONNABORTED: "REQUEST_TIMEOUT",
@@ -23,6 +25,9 @@ const networkFailureCodes = {
 const getUpstreamFailureCode = (error) => {
   if (error.code === "DISCOVERY_INVALID_FEED") {
     return "INVALID_FEED";
+  }
+  if (error.code === "DISCOVERY_INVALID_HTML") {
+    return "INVALID_UPSTREAM_CONTENT";
   }
 
   if (error.code === "ERR_SSRF_BLOCKED") {
@@ -78,7 +83,12 @@ const extractFeedUrls = (html, baseUrl) => {
     ) {
       let feedUrl;
       try {
-        feedUrl = new URL(href, baseUrl).href;
+        const url = new URL(href, baseUrl);
+        if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+          return;
+        }
+        url.hash = "";
+        feedUrl = url.href;
       } catch {
         return;
       }
@@ -91,7 +101,8 @@ const extractFeedUrls = (html, baseUrl) => {
     }
   });
 
-  return [...new Map(feedUrls.map((feed) => [feed.url, feed])).values()];
+  return [...new Map(feedUrls.map((feed) => [feed.url, feed])).values()]
+    .slice(0, MAX_FEED_CANDIDATES);
 };
 
 const discoverFeedUrls = async (websiteUrl) => {
@@ -104,6 +115,13 @@ const discoverFeedUrls = async (websiteUrl) => {
       Accept: "text/html",
     },
   });
+
+  const contentType = response.headers?.["content-type"];
+  if (contentType && !isHtmlMediaType(contentType)) {
+    const error = new Error("Homepage did not return HTML");
+    error.code = "DISCOVERY_INVALID_HTML";
+    throw error;
+  }
 
   return extractFeedUrls(response.data, response.finalUrl);
 };
@@ -165,7 +183,7 @@ const discoverFeedArticleEntries = async (feedUrl, feedType) => {
 };
 
 const discoverFeeds = async (websiteUrl) => {
-  const candidates = await discoverFeedUrls(websiteUrl);
+  const candidates = (await discoverFeedUrls(websiteUrl)).slice(0, MAX_FEED_CANDIDATES);
 
   const discoveredFeeds = [];
   const errors = [];
@@ -206,5 +224,6 @@ module.exports = {
   validateFeed,
   discoverFeedArticleEntries,
   discoverFeeds,
+  MAX_FEED_CANDIDATES,
   getUpstreamFailureCode,
 };
