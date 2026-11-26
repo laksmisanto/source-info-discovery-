@@ -6,6 +6,8 @@ const xmlParser = new XMLParser({
   ignoreAttributes: false,
   removeNSPrefix: false,
 });
+const SITEMAP_SIZE_LIMIT = 20 * 1024 * 1024;
+const SITEMAP_REQUEST_TIMEOUT = 30000;
 const networkFailureCodes = {
   ECONNABORTED: "REQUEST_TIMEOUT",
   ETIMEDOUT: "REQUEST_TIMEOUT",
@@ -51,6 +53,12 @@ const getUpstreamFailureCode = (error) => {
   }
 
   if (error.isAxiosError && error.response) {
+    const status = error.response.status;
+    if (status === 404) return "SITEMAP_NOT_FOUND";
+    if (status === 410) return "SITEMAP_GONE";
+    if (status === 403) return "SITEMAP_FORBIDDEN";
+    if (status === 429) return "SITEMAP_RATE_LIMITED";
+    if (status >= 500) return "SITEMAP_UPSTREAM_ERROR";
     return "UPSTREAM_HTTP_ERROR";
   }
 
@@ -67,9 +75,9 @@ const getUpstreamFailureCode = (error) => {
 
 const fetchText = async (url) => {
   const response = await safeHttpGet(url, {
-    timeout: 15000,
+    timeout: SITEMAP_REQUEST_TIMEOUT,
     maxRedirects: 5,
-    maxContentLength: 2 * 1024 * 1024,
+    maxContentLength: SITEMAP_SIZE_LIMIT,
     responseType: "text",
     headers: {
       "User-Agent": "SIDE-DiscoveryBot/1.0",
@@ -116,6 +124,7 @@ const discoverRobots = async (websiteUrl) => {
 const discoverSitemapUrls = (robotsContent, websiteUrl, robotsUrl) => {
   const sitemapUrls = new Set();
   const declarationBaseUrl = robotsUrl || websiteUrl;
+  let hasDeclaration = false;
 
   // Sitemap declarations from robots.txt
   if (robotsContent) {
@@ -133,6 +142,7 @@ const discoverSitemapUrls = (robotsContent, websiteUrl, robotsUrl) => {
           const url = new URL(declaredUrl, declarationBaseUrl);
           if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
             sitemapUrls.add(url.href);
+            hasDeclaration = true;
           }
         } catch {
           // Ignore malformed Sitemap declarations.
@@ -147,7 +157,9 @@ const discoverSitemapUrls = (robotsContent, websiteUrl, robotsUrl) => {
     websiteUrl
   ).href;
 
-  sitemapUrls.add(conventionalSitemap);
+  if (!hasDeclaration) {
+    sitemapUrls.add(conventionalSitemap);
+  }
 
   return [...sitemapUrls];
 };
@@ -258,4 +270,6 @@ module.exports = {
   readSitemap,
   inspectSitemap,
   getUpstreamFailureCode,
+  SITEMAP_SIZE_LIMIT,
+  SITEMAP_REQUEST_TIMEOUT,
 };

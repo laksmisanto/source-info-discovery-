@@ -75,6 +75,11 @@ const getUpstreamFailureCode = (error) => {
   }
 
   if (error.isAxiosError && error.response) {
+    const status = error.response.status;
+    if (status === 403) return "UPSTREAM_FORBIDDEN";
+    if (status === 404) return "UPSTREAM_NOT_FOUND";
+    if (status === 429) return "UPSTREAM_RATE_LIMITED";
+    if (status >= 500) return "UPSTREAM_SERVER_ERROR";
     return "UPSTREAM_HTTP_ERROR";
   }
 

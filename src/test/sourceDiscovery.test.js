@@ -51,7 +51,7 @@ const initialSnapshot = {
   sitemaps: [
     {
       url: "https://old.example/sitemap.xml",
-      type: "urlset",
+      type: "news_sitemap",
       discoveredFrom: "conventional",
       discoveredAt: new Date("2025-01-01T00:00:00.000Z"),
     },
@@ -379,6 +379,33 @@ test("website upstream failures are sanitized and preserve the persisted snapsho
   assert.equal(saveCount, 0);
 });
 
+test("website HTTP failures report forbidden, missing, rate-limited, and server responses", async () => {
+  persistedSnapshot = clone(initialSnapshot);
+  saveCount = 0;
+  installSourceDocument();
+
+  for (const [status, code] of [
+    [403, "UPSTREAM_FORBIDDEN"],
+    [404, "UPSTREAM_NOT_FOUND"],
+    [429, "UPSTREAM_RATE_LIMITED"],
+    [503, "UPSTREAM_SERVER_ERROR"],
+  ]) {
+    websiteDiscoveryService.discoverWebsite = async () => {
+      const error = new Error("Upstream HTTP failure");
+      error.isAxiosError = true;
+      error.response = { status };
+      throw error;
+    };
+
+    const result = await sourceService.discoverSourceWebsite("source-id");
+
+    assert.equal(result.discovery.status, "failed");
+    assert.deepEqual(result.discovery.errors, [{ stage: "website", code }]);
+  }
+
+  assert.equal(saveCount, 0);
+});
+
 test("asset discovery with no optional logo is successful and persists its result", async () => {
   persistedSnapshot = clone(initialSnapshot);
   saveCount = 0;
@@ -469,7 +496,7 @@ test("partial sitemap discovery reports failed candidates and preserves the prev
       error.code = "DISCOVERY_INVALID_SITEMAP";
       throw error;
     }
-    return "urlset";
+    return "news_sitemap";
   };
 
   const result = await sourceService.discoverSourceSitemaps("source-id");
@@ -483,7 +510,7 @@ test("partial sitemap discovery reports failed candidates and preserves the prev
   assert.deepEqual(result.discovery.results.sitemaps, [
     {
       url: "https://source.example/good.xml",
-      type: "urlset",
+      type: "news_sitemap",
       discoveredFrom: "robots.txt",
       discoveredAt: result.discovery.results.sitemaps[0].discoveredAt,
     },
@@ -509,7 +536,7 @@ test("complete sitemap discovery replaces the persisted sitemap snapshot", async
   sitemapDiscoveryService.discoverSitemapUrls = () => [
     "https://source.example/sitemap.xml",
   ];
-  sitemapDiscoveryService.inspectSitemap = async () => "urlset";
+  sitemapDiscoveryService.inspectSitemap = async () => "news_sitemap";
 
   const result = await sourceService.discoverSourceSitemaps("source-id");
 
@@ -518,7 +545,7 @@ test("complete sitemap discovery replaces the persisted sitemap snapshot", async
   assert.equal(result.source.discovery.sitemaps[0].url, "https://source.example/sitemap.xml");
   assert.deepEqual(
     persistedSnapshot.sitemaps.map(({ url, type }) => ({ url, type })),
-    [{ url: "https://source.example/sitemap.xml", type: "urlset" }]
+    [{ url: "https://source.example/sitemap.xml", type: "news_sitemap" }]
   );
   assert.equal(persistedSnapshot.robots.status, "available");
   assert.equal(saveCount, 1);

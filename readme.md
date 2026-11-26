@@ -163,3 +163,10 @@ from qualifying through a candidate-provided date. A failed discovery has
 `results: null`; otherwise results include the latest articles, inferred URL
 patterns, candidate count, discovery time, and whether a snapshot was
 persisted.
+
+Upstream HTTP failures are reported using specific codes when possible:
+`UPSTREAM_FORBIDDEN` means the website denied the request, `UPSTREAM_NOT_FOUND`
+means the requested resource was not found, `UPSTREAM_RATE_LIMITED` means the
+site is throttling requests, and `UPSTREAM_SERVER_ERROR` means the site returned
+a server error. Discovery does not bypass access restrictions; retry later for
+rate limits or check the source site's access policy for forbidden responses.

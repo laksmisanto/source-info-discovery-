@@ -257,8 +257,7 @@ const discoverSitemapCandidates = async (source, domain, errors) => {
             publishedAt:
               parseDate(entry.publicationDate)?.toISOString() || null,
             dateSource: entry.publicationDate ? "news_sitemap" : null,
-            discoveredFrom:
-              sitemap.type === "news_sitemap" ? "news_sitemap" : "sitemap",
+            discoveredFrom: "news_sitemap",
           },
           domain
         );
